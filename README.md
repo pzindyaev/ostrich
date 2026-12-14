@@ -247,13 +247,13 @@ Port forwards (`port_forwards`) are only used in `user` mode. They map a host TC
 
 In `user` mode each VM sits on its own private SLIRP network (`10.0.2.0/24`), so the guest's DHCP address is always `10.0.2.15` (gateway `10.0.2.2`). The details pane shows it while the VM is running, followed by a ready `ssh -p <port> localhost` when a TCP port forward goes to guest port 22. The address is internal to QEMU and not reachable from the host — use port forwards to get in.
 
-In `tap` mode the address comes from whatever DHCP server serves the bridge. The details pane finds it by the VM's MAC, checking local dnsmasq lease files first and then the host's ARP table (`/proc/net/arp`, Linux only). With the NetworkManager setup below the lease file is root-only, so the ARP table is what gets used; the entry appears as soon as the guest has completed DHCP.
+In `tap` mode the address comes from whatever DHCP server serves the bridge. The details pane finds it by the VM's MAC, checking local dnsmasq lease files first and then the host's ARP table (`/proc/net/arp`, Linux only). With the NetworkManager setup below the lease file is root-only, so the ARP table is what gets used; the entry appears as soon as the guest has completed DHCP. The VM's DNS name on the bridge follows the address: the hostname the guest sent with its DHCP request, read from the lease — or, where the lease file is root-only, asked from the bridge's DNS as a PTR lookup of the address — as `<hostname>.<domain>` once the bridge's dnsmasq serves a domain ([step 4 below](#setting-up-br0)), the bare hostname when it does not.
 
 ### Setting up `br0`
 
 `tap` mode starts QEMU with `-netdev bridge,id=net0,br=br0`. The tap device is created by the setuid `qemu-bridge-helper`, so ostrich itself needs no root — but the bridge has to exist and the helper has to be told it may use it.
 
-Ostrich checks for both, and for the helper, whenever `tap` is picked in the create, edit or template form, and again when a `tap` VM is started. What is missing is shown with the commands that put it in place, ready to copy: the NetworkManager bridge from (a) below when `nmcli` is installed (plain `ip` commands otherwise), the `ufw` rules from step 3 when ufw is enabled, and the `allow` line from step 1.
+Ostrich checks for both, and for the helper, whenever `tap` is picked in the create, edit or template form, and again when a `tap` VM is started. What is missing is shown with the commands that put it in place, ready to copy: the NetworkManager bridge from (a) below when `nmcli` is installed (plain `ip` commands otherwise), the `ufw` rules from step 3 when ufw is enabled, and the `allow` line from step 1. When the NetworkManager shared bridge is there but its dnsmasq serves no domain, the forms also offer the optional DNS-names setup from step 4, dimmed and marked `ℹ` — tap works without it.
 
 ```
 ⚠ tap networking is not set up on this host: the host has no bridge br0; /etc/qemu/bridge.conf does not allow it.
@@ -310,7 +310,21 @@ sudo ufw allow in on br0 to any port 53             # DNS
 sudo ufw route allow in on br0                      # guest → internet
 ```
 
-**4. Verify** without any guest image — a diskless VM will PXE-boot and request a lease:
+**4. DNS names between the VMs** (optional, NetworkManager setup (a)):
+
+The bridge's dnsmasq registers the hostname each guest sends with its DHCP request, so the VMs can resolve each other by those names. Give it a domain and the names become FQDNs:
+
+```sh
+sudo mkdir -p /etc/NetworkManager/dnsmasq-shared.d
+printf 'domain=vm.ostrich\nlocal=/vm.ostrich/\n' | sudo tee /etc/NetworkManager/dnsmasq-shared.d/ostrich.conf
+sudo systemctl restart NetworkManager     # with no VMs running, or reboot
+```
+
+The name comes from the **guest's** hostname, not the VM's name — set it inside the guest (`hostnamectl set-hostname adscc`) or via cloud-init, and it registers on the guest's next full DHCP exchange (a network restart or a reboot; a plain lease renewal does not re-send it). Guests learn the domain the same way, and `adscc.vm.ostrich` then resolves from every VM on the bridge; the details pane shows the name next to the IP. Restarting NetworkManager while VMs are running detaches their taps from the bridge — apply it with the VMs stopped (a tap re-attaches when its VM next starts).
+
+To make the host resolve the names as well, point its resolver at the bridge: with NetworkManager's `dns=dnsmasq`, put `server=/vm.ostrich/192.168.76.1` in a file under `/etc/NetworkManager/dnsmasq.d/` and restart NetworkManager; with systemd-resolved, `resolvectl dns br0 192.168.76.1` and `resolvectl domain br0 ~vm.ostrich`.
+
+**5. Verify** without any guest image — a diskless VM will PXE-boot and request a lease:
 
 ```sh
 qemu-system-x86_64 -display none -boot n \

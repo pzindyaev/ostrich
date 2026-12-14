@@ -21,7 +21,7 @@ pub mod tpm;
 pub mod usb;
 pub mod usbimage;
 
-pub use bridge::{bridge_hint, check_bridge, BRIDGE_NAME};
+pub use bridge::{bridge_hint, check_bridge, dns_hint, BRIDGE_NAME};
 pub use cdrom::cdrom_change;
 pub use config::*;
 pub use disk::{
@@ -29,7 +29,7 @@ pub use disk::{
     parse_disks, validate_disks, Disk, DiskChange, MAX_EXTRA_DISKS,
 };
 pub use firmware::{arch_of, ensure_firmware_vars, find_firmware, machine_of, Firmware};
-pub use guestip::guest_ip;
+pub use guestip::{guest_fqdn, guest_ip};
 pub use manager::Manager;
 pub use monitor::monitor_command;
 pub use process::{

@@ -69,19 +69,39 @@ pub fn bridge_hint_for(kind: NetworkType) -> String {
     crate::vm::bridge_hint(crate::vm::BRIDGE_NAME)
 }
 
+/// The DNS-names hint to show under the bridge hint: `""` when it is not
+/// applicable or the bridge's dnsmasq already serves a domain. It is advice
+/// — tap works without it.
+pub fn dns_hint_for(kind: NetworkType) -> String {
+    if kind != NetworkType::Tap {
+        return String::new();
+    }
+    crate::vm::dns_hint(crate::vm::BRIDGE_NAME)
+}
+
 /// The hint as warning lines, `⚠ ` before the first and two spaces of
 /// indent on the rest, each wrapped to `width`. Empty for an empty hint.
 pub fn bridge_hint_lines(hint: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    hint_lines(hint, width, "⚠ ", theme.warn)
+}
+
+/// The DNS hint as note lines, the same shape as the bridge hint but
+/// `ℹ ` first and dimmed: advice, not a problem.
+pub fn dns_hint_lines(hint: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    hint_lines(hint, width, "ℹ ", theme.help)
+}
+
+fn hint_lines(hint: &str, width: usize, marker: &str, style: Style) -> Vec<Line<'static>> {
     if hint.is_empty() {
         return Vec::new();
     }
     let mut out = Vec::new();
     for (i, raw) in hint.lines().enumerate() {
-        let prefix = if i == 0 { "⚠ " } else { "  " };
+        let prefix = if i == 0 { marker } else { "  " };
         let avail = width.saturating_sub(2).max(8);
         for (j, piece) in wrap_text(raw, avail).into_iter().enumerate() {
             let p = if j == 0 { prefix } else { "  " };
-            out.push(Line::styled(format!("{p}{piece}"), theme.warn));
+            out.push(Line::styled(format!("{p}{piece}"), style));
         }
     }
     out

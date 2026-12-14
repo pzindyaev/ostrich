@@ -15,8 +15,8 @@ use super::super::widgets::{
     fit_left, fit_words, if_empty, plural, spinner_frame, wrap_text, Selector, TextInput,
 };
 use super::common::{
-    bridge_hint_for, bridge_hint_lines, firmware_choice, form_block, validate_vm_name,
-    FIRMWARE_LABELS, NETWORK_CHOICES, NETWORK_LABELS, TPM_LABELS,
+    bridge_hint_for, bridge_hint_lines, dns_hint_for, dns_hint_lines, firmware_choice, form_block,
+    validate_vm_name, FIRMWARE_LABELS, NETWORK_CHOICES, NETWORK_LABELS, TPM_LABELS,
 };
 use crate::config;
 use crate::vm::{format_disks, parse_disks, Manager, NetworkConfig, VmConfig};
@@ -136,6 +136,9 @@ pub struct CreateForm {
     /// What the host lacks for tap networking, `""` when it is ready or
     /// another network is picked.
     bridge_hint: String,
+    /// The DNS-names advice for tap networking, `""` when the bridge's
+    /// dnsmasq serves a domain or another network is picked.
+    dns_hint: String,
     /// The name of the VM being created, while that is in flight.
     creating: Option<String>,
     err: String,
@@ -161,6 +164,7 @@ impl CreateForm {
             tpm: Selector::new(TPM_LABELS, 0),
             network: Selector::new(NETWORK_LABELS, 0),
             bridge_hint: String::new(),
+            dns_hint: String::new(),
             creating: None,
             err: String::new(),
         }
@@ -212,6 +216,7 @@ impl CreateForm {
             Step::Network => {
                 self.network.cycle(delta);
                 self.bridge_hint = bridge_hint_for(NETWORK_CHOICES[self.network.index]);
+                self.dns_hint = dns_hint_for(NETWORK_CHOICES[self.network.index]);
             }
             _ => {}
         }
@@ -539,6 +544,10 @@ impl Panel for CreateForm {
         let mut tail = Vec::new();
         if matches!(self.step, Step::Network | Step::Confirm) && !self.bridge_hint.is_empty() {
             tail.extend(bridge_hint_lines(&self.bridge_hint, width, theme));
+            tail.push(Line::raw(""));
+        }
+        if matches!(self.step, Step::Network | Step::Confirm) && !self.dns_hint.is_empty() {
+            tail.extend(dns_hint_lines(&self.dns_hint, width, theme));
             tail.push(Line::raw(""));
         }
         if let Some(name) = &self.creating {

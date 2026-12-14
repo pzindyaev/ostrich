@@ -10,6 +10,8 @@ use std::sync::Mutex;
 
 use anyhow::Result;
 
+use super::guestip::GLOB_OPTIONS;
+
 /// The host bridge that tap networking attaches VMs to.
 pub const BRIDGE_NAME: &str = "br0";
 
@@ -29,8 +31,12 @@ pub(crate) struct BridgeHost {
     pub helper_paths: Vec<PathBuf>,
     /// ufw's config; `ENABLED=yes` means the guests need rules.
     pub ufw_conf: PathBuf,
+    /// Glob patterns for NetworkManager's shared-mode dnsmasq drop-ins.
+    pub dns_conf_globs: Vec<String>,
     /// Whether a program is on PATH (`which`); tests replace it.
     pub look_path: fn(&str) -> bool,
+    /// Process information used to find NetworkManager's shared dnsmasq.
+    pub proc: PathBuf,
 }
 
 impl Default for BridgeHost {
@@ -52,7 +58,11 @@ impl Default for BridgeHost {
                 PathBuf::from("/usr/local/libexec/qemu-bridge-helper"),
             ],
             ufw_conf: PathBuf::from("/etc/ufw/ufw.conf"),
+            dns_conf_globs: ["/etc/NetworkManager/dnsmasq-shared.d/*"]
+                .map(String::from)
+                .to_vec(),
             look_path: |name| which::which(name).is_ok(),
+            proc: PathBuf::from("/proc"),
         }
     }
 }
@@ -72,6 +82,24 @@ fn default_host() -> BridgeHost {
         }
     }
     BridgeHost::default()
+}
+
+fn network_manager_shared(proc: &Path, name: &str) -> bool {
+    let lease = format!("--dhcp-leasefile=/var/lib/NetworkManager/dnsmasq-{name}.leases");
+    fs::read_dir(proc)
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter_map(|entry| fs::read(entry.path().join("cmdline")).ok())
+        .any(|cmdline| {
+            cmdline
+                .split(|b| *b == 0)
+                .any(|arg| arg == lease.as_bytes())
+                && cmdline
+                    .split(|b| *b == 0)
+                    .any(|arg| arg == b"--conf-dir=/etc/NetworkManager/dnsmasq-shared.d")
+        })
 }
 
 /// What the host has, and lacks, for a VM to attach to the bridge: the
@@ -97,8 +125,14 @@ pub(crate) struct BridgeStatus {
     pub setuid: bool,
     /// NetworkManager's CLI is there: the hint uses it.
     pub nmcli: bool,
+    /// NetworkManager's shared dnsmasq is running for this bridge.
+    pub nm_shared: bool,
     /// ufw is enabled: the hint opens it for the guests.
     pub ufw: bool,
+    /// The domain the bridge's dnsmasq serves, from its config files:
+    /// `None` when it serves none, and the guests have bare hostnames at
+    /// best.
+    pub dns_domain: Option<String>,
 }
 
 impl BridgeStatus {
@@ -201,6 +235,26 @@ impl BridgeStatus {
         );
         b
     }
+
+    /// The optional half of the tap advice: with the NetworkManager shared
+    /// bridge, the dnsmasq on it gives the VMs DNS names once it serves a
+    /// domain. `""` when it does, when there is no NetworkManager shared
+    /// bridge to configure yet, or without NetworkManager to extend. Unlike
+    /// [`Self::hint`], this blocks nothing — tap works without it.
+    pub fn dns_hint(&self) -> String {
+        if !self.exists || self.not_bridge || !self.nm_shared || self.dns_domain.is_some() {
+            return String::new();
+        }
+        let name = &self.name;
+        format!(
+            "VMs on {name} can resolve each other by name when its dnsmasq serves a domain — this one has none yet. With the NetworkManager shared bridge:\n\
+             \n  \
+             sudo mkdir -p /etc/NetworkManager/dnsmasq-shared.d\n  \
+             printf 'domain=vm.ostrich\\nlocal=/vm.ostrich/\\n' | sudo tee /etc/NetworkManager/dnsmasq-shared.d/ostrich.conf\n  \
+             sudo systemctl restart NetworkManager\n\
+             \nApply it with no VMs running, or reboot. A VM is then <hostname>.vm.ostrich on the bridge's DNS, by the hostname its guest sends over DHCP — name the guest like the VM and the two match. Guests learn the domain on their next DHCP lease."
+        )
+    }
 }
 
 /// The directory part of `path`, the way Go's `filepath.Dir` gives it: `.`
@@ -213,8 +267,47 @@ fn dir_of(path: &Path) -> String {
     }
 }
 
-/// Looks the bridge up on the host. Nothing is executed; everything is a
-/// plain stat or read, apart from asking `look_path` about `nmcli`.
+/// The first `domain=` the globs find in the bridge dnsmasq's config
+/// files, as the domain it serves. dnsmasq also takes a domain per
+/// `dhcp-range=`, which this does not read: a plain `domain=` is how a
+/// bridge's drop-in sets it.
+pub(crate) fn dns_domain_of(globs: &[String]) -> Option<String> {
+    globs
+        .iter()
+        .filter_map(|pattern| glob::glob_with(pattern, GLOB_OPTIONS).ok())
+        .flatten()
+        .filter_map(Result::ok)
+        .find_map(|path| domain_in_file(&path))
+}
+
+/// The `domain=` setting of a dnsmasq config file: the rest of the line's
+/// first word, comments cut. A file that cannot be read yields `None`
+/// like one without the setting.
+fn domain_in_file(path: &Path) -> Option<String> {
+    let file = fs::File::open(path).ok()?;
+    for line in BufReader::new(file).split(b'\n') {
+        let line = line.ok()?;
+        let line = String::from_utf8_lossy(&line);
+        let line = match line.find('#') {
+            Some(i) => &line[..i],
+            None => &line[..],
+        };
+        let Some((key, value)) = line.trim().split_once('=') else {
+            continue;
+        };
+        if key.trim() != "domain" {
+            continue;
+        }
+        let domain = value.split_whitespace().next().unwrap_or("");
+        if !domain.is_empty() {
+            return Some(domain.to_string());
+        }
+    }
+    None
+}
+
+/// Looks the bridge up on the host with plain stats and reads, plus
+/// `look_path` to see whether bridge-creation advice can use `nmcli`.
 pub(crate) fn inspect_bridge(h: &BridgeHost, name: &str) -> BridgeStatus {
     let mut s = BridgeStatus {
         name: name.to_string(),
@@ -253,11 +346,17 @@ pub(crate) fn inspect_bridge(h: &BridgeHost, name: &str) -> BridgeStatus {
     }
 
     s.nmcli = (h.look_path)("nmcli");
+    s.nm_shared = network_manager_shared(&h.proc, name);
     if let Ok(data) = fs::read(&h.ufw_conf) {
         s.ufw = String::from_utf8_lossy(&data)
             .split('\n')
             .any(|line| line.trim() == "ENABLED=yes");
     }
+    s.dns_domain = if s.nm_shared {
+        dns_domain_of(&h.dns_conf_globs)
+    } else {
+        None
+    };
     s
 }
 
@@ -312,6 +411,17 @@ fn walk_bridge_acl(
 /// what the forms show when tap networking is picked.
 pub fn bridge_hint(name: &str) -> String {
     inspect_bridge(&default_host(), name).hint()
+}
+
+/// [`BridgeStatus::dns_hint`] for the host as it is: what the forms show
+/// under [`bridge_hint`] when tap networking is picked.
+pub fn dns_hint(name: &str) -> String {
+    inspect_bridge(&default_host(), name).dns_hint()
+}
+
+/// The domain the bridge's dnsmasq serves, for building guest names.
+pub fn dns_domain() -> Option<String> {
+    inspect_bridge(&default_host(), BRIDGE_NAME).dns_domain
 }
 
 /// [`bridge_hint`] as an error, for the start of a tap VM: QEMU would die
@@ -401,12 +511,29 @@ mod tests {
         } else {
             nothing_installed
         };
+        let proc = dir.join("proc");
+        if nmcli && !bridge.is_empty() {
+            write_file(
+                &proc.join("123/cmdline"),
+                &format!(
+                    "/usr/sbin/dnsmasq\0--dhcp-leasefile=/var/lib/NetworkManager/dnsmasq-{bridge}.leases\0--conf-dir=/etc/NetworkManager/dnsmasq-shared.d\0"
+                ),
+                0o644,
+            );
+        }
         BridgeHost {
             sys_class_net: sys,
             acl_paths: vec![acl_path],
             helper_paths: vec![helper],
             ufw_conf,
+            // A drop-in dir under the scratch tree: no domain unless a
+            // test writes one.
+            dns_conf_globs: vec![dir
+                .join("etc/NetworkManager/dnsmasq-shared.d/*")
+                .display()
+                .to_string()],
             look_path,
+            proc,
         }
     }
 
@@ -555,6 +682,100 @@ mod tests {
         let h = fake_bridge_host(dir.path(), "br0", "allow br0\n", 0, true, true);
         let hint = inspect_bridge(&h, "br0").hint();
         assert_has(&hint, &["qemu-bridge-helper is not installed"]);
+    }
+
+    /// The domain is read the way dnsmasq reads its config: first
+    /// `domain=` wins, comments are cut, an empty one is none.
+    #[test]
+    fn dns_domain_from_config_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = dir.path().join("dnsmasq-shared.d");
+        fs::create_dir_all(&shared).unwrap();
+        fs::write(
+            shared.join("a.conf"),
+            "# domain=commented.out\nserver=1.1.1.1\n",
+        )
+        .unwrap();
+        fs::write(
+            shared.join("b.conf"),
+            "local=/vm.ostrich/\ndomain=vm.ostrich\n",
+        )
+        .unwrap();
+        let main = dir.path().join("dnsmasq.conf");
+        fs::write(&main, "domain=ost.lan\n").unwrap();
+        let globs = [
+            format!("{}/*", shared.display()),
+            main.display().to_string(),
+        ];
+        assert_eq!(dns_domain_of(&globs).as_deref(), Some("vm.ostrich"));
+
+        // The first glob without one falls through to the next.
+        fs::write(shared.join("b.conf"), "domain=\n").unwrap();
+        assert_eq!(dns_domain_of(&globs).as_deref(), Some("ost.lan"));
+
+        // None anywhere, or unreadable files: no domain.
+        fs::write(&main, "no domain here\n").unwrap();
+        assert_eq!(dns_domain_of(&globs), None);
+        assert_eq!(
+            dns_domain_of(&[dir.path().join("missing.conf").display().to_string()]),
+            None
+        );
+    }
+
+    /// The DNS hint shows for a ready bridge whose dnsmasq serves no
+    /// domain, and not once it does — nor without NetworkManager, nor
+    /// without a bridge.
+    #[test]
+    fn dns_hint_gates() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = fake_bridge_host(
+            dir.path(),
+            "br0",
+            "allow br0\n",
+            0o755 | SETUID,
+            false,
+            true,
+        );
+        let shared = dir.path().join("shared.d");
+        fs::create_dir_all(&shared).unwrap();
+        h.dns_conf_globs = vec![format!("{}/*", shared.display())];
+
+        let s = inspect_bridge(&h, "br0");
+        assert!(s.ok() && s.dns_domain.is_none());
+        let hint = s.dns_hint();
+        assert_has(
+            &hint,
+            &[
+                "VMs on br0 can resolve each other by name",
+                "sudo mkdir -p /etc/NetworkManager/dnsmasq-shared.d",
+                "printf 'domain=vm.ostrich\\nlocal=/vm.ostrich/\\n'",
+                "sudo systemctl restart NetworkManager",
+                "<hostname>.vm.ostrich",
+            ],
+        );
+
+        fs::write(shared.join("ostrich.conf"), "domain=vm.ostrich\n").unwrap();
+        let s = inspect_bridge(&h, "br0");
+        assert_eq!(s.dns_domain.as_deref(), Some("vm.ostrich"));
+        assert!(s.dns_hint().is_empty(), "{}", s.dns_hint());
+
+        let mut h2 = h.clone();
+        h2.look_path = nothing_installed;
+        assert!(inspect_bridge(&h2, "br0").dns_hint().is_empty());
+
+        // Merely having nmcli and a shared drop-in does not make an L2 or
+        // manually managed bridge a NetworkManager shared bridge.
+        let mut manual = h.clone();
+        manual.proc = dir.path().join("no-shared-dnsmasq");
+        let s = inspect_bridge(&manual, "br0");
+        assert!(s.nmcli && s.dns_domain.is_none());
+        assert!(s.dns_hint().is_empty());
+
+        // A fresh tree: the fake-host builder leaves an earlier bridge in a
+        // shared one.
+        let dir3 = tempfile::tempdir().unwrap();
+        let h3 = fake_bridge_host(dir3.path(), "", "allow br0\n", 0o755 | SETUID, false, true);
+        assert!(inspect_bridge(&h3, "br0").dns_hint().is_empty());
     }
 
     #[test]
@@ -708,6 +929,11 @@ mod tests {
             .map(PathBuf::from)
         );
         assert_eq!(h.ufw_conf, PathBuf::from("/etc/ufw/ufw.conf"));
+        assert_eq!(h.proc, PathBuf::from("/proc"));
+        assert_eq!(
+            h.dns_conf_globs,
+            ["/etc/NetworkManager/dnsmasq-shared.d/*"].map(String::from)
+        );
         assert!((h.look_path)("sh"));
         assert!(!(h.look_path)("no-such-program-ostrich"));
     }

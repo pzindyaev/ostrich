@@ -9,8 +9,8 @@ use super::super::panel::{Ctx, Panel};
 use super::super::theme::Theme;
 use super::super::widgets::{plural, spinner_frame, Selector, TextInput};
 use super::common::{
-    bridge_hint_for, bridge_hint_lines, form_block, network_index, validate_vm_name,
-    NETWORK_CHOICES, NETWORK_LABELS,
+    bridge_hint_for, bridge_hint_lines, dns_hint_for, dns_hint_lines, form_block, network_index,
+    validate_vm_name, NETWORK_CHOICES, NETWORK_LABELS,
 };
 use super::create::{
     below, draw_input, draw_lines, draw_summary_box, error_lines, parse_u32, selector_lines,
@@ -101,6 +101,9 @@ pub struct FromTemplateForm {
     network: Selector,
     /// What the host lacks for tap networking; `""` when ready or not picked.
     bridge_hint: String,
+    /// The DNS-names advice for tap networking; `""` when the bridge's
+    /// dnsmasq serves a domain or tap is not picked.
+    dns_hint: String,
     /// The display the new VM gets when the template has VNC.
     vnc_display: u16,
     /// The copy is in flight.
@@ -126,12 +129,14 @@ impl FromTemplateForm {
         inputs[0].focus();
         let network = Selector::new(NETWORK_LABELS, network_index(tpl.network));
         let bridge_hint = bridge_hint_for(NETWORK_CHOICES[network.index]);
+        let dns_hint = dns_hint_for(NETWORK_CHOICES[network.index]);
         FromTemplateForm {
             tpl,
             step: Step::Name,
             inputs,
             network,
             bridge_hint,
+            dns_hint,
             vnc_display: 0,
             busy: false,
             err: String::new(),
@@ -332,10 +337,12 @@ impl Panel for FromTemplateForm {
             KeyCode::Char('h') | KeyCode::Left if plain && self.step == Step::Network => {
                 self.network.cycle(-1);
                 self.bridge_hint = bridge_hint_for(NETWORK_CHOICES[self.network.index]);
+                self.dns_hint = dns_hint_for(NETWORK_CHOICES[self.network.index]);
             }
             KeyCode::Char('l') | KeyCode::Right if plain && self.step == Step::Network => {
                 self.network.cycle(1);
                 self.bridge_hint = bridge_hint_for(NETWORK_CHOICES[self.network.index]);
+                self.dns_hint = dns_hint_for(NETWORK_CHOICES[self.network.index]);
             }
             _ => {}
         }
@@ -420,6 +427,10 @@ impl Panel for FromTemplateForm {
         let mut tail = Vec::new();
         if matches!(self.step, Step::Network | Step::Confirm) && !self.bridge_hint.is_empty() {
             tail.extend(bridge_hint_lines(&self.bridge_hint, width, theme));
+            tail.push(Line::raw(""));
+        }
+        if matches!(self.step, Step::Network | Step::Confirm) && !self.dns_hint.is_empty() {
+            tail.extend(dns_hint_lines(&self.dns_hint, width, theme));
             tail.push(Line::raw(""));
         }
         if self.busy {

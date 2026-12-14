@@ -57,6 +57,10 @@ pub struct Details {
     pub name: String,
     pub status: ProcessInfo,
     pub guest_ip: Option<String>,
+    /// The VM's name on the bridge's DNS for tap networking —
+    /// `<hostname>.<domain>`, or the bare hostname when the bridge's
+    /// dnsmasq serves no domain — when one can be discovered.
+    pub guest_fqdn: Option<String>,
     pub usb: Vec<UsbState>,
     /// The boot ISO; meaningless when none is configured.
     pub cdrom: ImageState,

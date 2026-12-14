@@ -674,7 +674,8 @@ fn net_info(cfg: &VmConfig) -> String {
 /// so the first TCP forward to port 22 is turned into a ready `ssh` command;
 /// a narrow card drops the gateway, then the lease note, but keeps that
 /// command. With tap networking the address comes from the DHCP leases or
-/// the ARP table and may take a while.
+/// the ARP table and may take a while; a discovered DNS name on the bridge
+/// follows the address, and a narrow card drops it.
 fn ip_info(
     cfg: &VmConfig,
     status: ProcessInfo,
@@ -714,7 +715,12 @@ fn ip_info(
                 return vec![pending(theme)];
             };
             match d.guest_ip.as_deref() {
-                Some(ip) if !ip.is_empty() => vec![normal(ip, theme)],
+                Some(ip) if !ip.is_empty() => match d.guest_fqdn.as_deref() {
+                    Some(name) if !name.is_empty() => {
+                        vec![normal(format!("{ip}  {name}"), theme), normal(ip, theme)]
+                    }
+                    _ => vec![normal(ip, theme)],
+                },
                 _ => vec![
                     Span::styled(
                         format!("(not seen yet — looking for {})", cfg.network.mac),
@@ -1748,6 +1754,7 @@ mod tests {
                 status: VmStatus::Running,
             },
             guest_ip: Some("10.0.2.15".into()),
+            guest_fqdn: None,
             usb: match_usb(&cfg.usb_devices, &host),
             cdrom: image_state_of(&cfg.cdrom_path),
             images: usb_image_states(&cfg.usb_images),
@@ -1915,6 +1922,20 @@ mod tests {
         });
         let s = draw(&mut app, 140, 40);
         assert!(screen_contains(&s, "IP        192.168.1.42"));
+
+        // A lease with a hostname: the DNS name follows the address.
+        app.details = Some(Details {
+            name: "tapvm".into(),
+            status: running,
+            guest_ip: Some("192.168.1.42".into()),
+            guest_fqdn: Some("tapvm.vm.ostrich".into()),
+            ..Details::default()
+        });
+        let s = draw(&mut app, 140, 40);
+        assert!(screen_contains(
+            &s,
+            "IP        192.168.1.42  tapvm.vm.ostrich"
+        ));
 
         // User networking without a forward to 22: no ssh hint.
         app.vms[0].cfg.network = NetworkConfig {
@@ -2428,6 +2449,7 @@ mod tests {
             name: "debian-12".into(),
             status: running,
             guest_ip: Some("10.0.2.15".into()),
+            guest_fqdn: None,
             usb: match_usb(&cfg.usb_devices, &[host_dev("046d", "085c", true)]),
             cdrom: present(&cfg.cdrom_path, 661_651_456),
             images: vec![

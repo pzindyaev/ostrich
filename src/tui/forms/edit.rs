@@ -17,8 +17,9 @@ use super::super::widgets::{
     centered_rect, hints_line, spinner_frame, truncate_left, wrap_text, Selector, TextInput,
 };
 use super::common::{
-    bridge_hint_for, bridge_hint_lines, firmware_choice, firmware_index, form_block, network_index,
-    validate_vm_name, FIRMWARE_LABELS, NETWORK_CHOICES, NETWORK_LABELS, TPM_LABELS,
+    bridge_hint_for, bridge_hint_lines, dns_hint_for, dns_hint_lines, firmware_choice,
+    firmware_index, form_block, network_index, validate_vm_name, FIRMWARE_LABELS, NETWORK_CHOICES,
+    NETWORK_LABELS, TPM_LABELS,
 };
 use crate::config;
 use crate::vm::{
@@ -153,6 +154,9 @@ pub struct EditForm {
     /// What the host lacks for tap networking, `""` when it is ready or
     /// another network is picked.
     bridge_hint: String,
+    /// The DNS-names advice for tap networking, `""` when the bridge's
+    /// dnsmasq serves a domain or another network is picked.
+    dns_hint: String,
     running: bool,
     /// Removing a disk deletes its image, so the first save with removals
     /// only arms the warning; a second save with the field unchanged
@@ -208,6 +212,7 @@ impl EditForm {
             iso: cfg.cdrom_path.clone(),
             picker: None,
             bridge_hint: bridge_hint_for(NETWORK_CHOICES[net_index]),
+            dns_hint: dns_hint_for(NETWORK_CHOICES[net_index]),
             running,
             armed: false,
             armed_value: String::new(),
@@ -243,6 +248,7 @@ impl EditForm {
             Field::Network => {
                 self.network.cycle(delta);
                 self.bridge_hint = bridge_hint_for(NETWORK_CHOICES[self.network.index]);
+                self.dns_hint = dns_hint_for(NETWORK_CHOICES[self.network.index]);
             }
             _ => {}
         }
@@ -787,6 +793,13 @@ impl Panel for EditForm {
         if !hint.is_empty() {
             let start = rows.len();
             rows.extend(hint.into_iter().map(Row::Line));
+            paragraphs.push(start..rows.len());
+            rows.push(blank());
+        }
+        let dns = dns_hint_lines(&self.dns_hint, width, theme);
+        if !dns.is_empty() {
+            let start = rows.len();
+            rows.extend(dns.into_iter().map(Row::Line));
             paragraphs.push(start..rows.len());
             rows.push(blank());
         }

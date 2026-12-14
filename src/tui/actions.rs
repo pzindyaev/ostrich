@@ -75,8 +75,9 @@ pub fn load_all(mgr: &Manager) -> TaskResult {
 }
 
 /// Gathers everything the details pane shows for one VM: status, guest IP
-/// (when running), USB states, boot ISO state, USB image states, extra disk
-/// states and the sanitised console tail (last 200 lines).
+/// and DNS name (when running), USB states, boot ISO state, USB image
+/// states, extra disk states and the sanitised console tail (last 200
+/// lines).
 pub fn load_details(storage: &Path, cfg: &VmConfig) -> TaskResult {
     // A missing or unreadable log is simply no output.
     let console: Vec<String> = vm::read_console_tail(storage, &cfg.name, CONSOLE_TAIL_LINES)
@@ -90,10 +91,16 @@ pub fn load_details(storage: &Path, cfg: &VmConfig) -> TaskResult {
     } else {
         None
     };
+    let guest_fqdn = if status.running() {
+        vm::guest_fqdn(cfg)
+    } else {
+        None
+    };
     TaskResult::Details(Box::new(Details {
         name: cfg.name.clone(),
         status,
         guest_ip,
+        guest_fqdn,
         usb: vm::usb_states(&cfg.usb_devices),
         cdrom: vm::image_state_of(&cfg.cdrom_path),
         images: vm::usb_image_states(&cfg.usb_images),
